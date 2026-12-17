@@ -143,3 +143,38 @@ class KVMTests(unittest.TestCase):
         with patch.object(kvm, "locked_switch") as switch:
             kvm.apply("mac", True)
             switch.assert_not_called()
+
+    def test_host_alias_and_two_hdmi_inputs(self):
+        with patch.dict(kvm.HOSTS), patch.dict(kvm.SCREENS):
+            self.config.write_text("[hosts]\nmac=work\ndell=personal\n" +
+                                   self.config.read_text().replace("0x0f", "HDMI-2"))
+            self.state = {"2": 17, "18": 18}
+            with patch.object(sys, "argv", ["zaphodd", "PERSONAL"]), \
+                 patch.object(kvm, "CONFIG", self.config), \
+                 patch.object(kvm.os, "geteuid", return_value=0), \
+                 patch.object(kvm, "locked_switch", wraps=kvm.switch):
+                self.assertEqual(kvm.main(), 0)
+            self.assertEqual(self.state, {"2": 18, "18": 17})
+
+    def test_code_names_and_custom_value(self):
+        for token, code in [("DP-1", 15), ("DisplayPort-2", 16),
+                            ("HDMI-1", 17), ("0x1b", 27), ("27", 27)]:
+            self.assertEqual(kvm.input_code(token), code)
+
+    def test_invalid_mappings(self):
+        original = self.config.read_text()
+        for value in ("0", "256", "-1", "HDMI-1", "bogus"):
+            self.config.write_text(original.replace("0x0f", value))
+            with self.assertRaises(ValueError):
+                kvm.load_config(self.config)
+        for aliases in ("mac=swap", "mac=dell", "mac=Work\ndell=work"):
+            self.config.write_text("[hosts]\n" + aliases + "\n" + original)
+            with self.assertRaises(ValueError):
+                kvm.load_config(self.config)
+
+    def test_unmapped_input_blocks_both_writes(self):
+        self.state["18"] = 27
+        self.assertEqual(kvm.switch("status"), 0)
+        with self.assertRaisesRegex(RuntimeError, "unmapped"):
+            kvm.switch("dell")
+        self.assertFalse(self.writes)
