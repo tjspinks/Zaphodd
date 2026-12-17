@@ -9,7 +9,7 @@ import select
 import subprocess
 import sys
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 CONFIG = Path("/etc/zaphodd.ini")
@@ -252,7 +252,52 @@ def sample(q, e):
     return reply, event
 
 
-def watch(preview):
+@contextmanager
+def keychron_trigger():
+    """Open only the two recognized vendor interfaces. Each session starts fresh."""
+    with ExitStack() as stack:
+        paths = devices()
+        query = os.open(paths['query'], os.O_RDWR | os.O_NONBLOCK)
+        stack.callback(os.close, query)
+        events = os.open(paths['event'], os.O_RDONLY | os.O_NONBLOCK)
+        stack.callback(os.close, events)
+        detector = Detector()
+
+        def poll():
+            reply, event = sample(query, events)
+            return detector.update(reply, event, clock())
+
+        yield poll
+
+
+def follow(poll, preview, emit):
+    """None means hold, including startup and ambiguous samples. EOF ends a session."""
+    prompts = {
+        5: 'Flip to 2.4 GHz now',
+        20: 'Flip to Bluetooth now',
+        35: 'Flip to 2.4 GHz again',
+        50: 'Leave it untouched for sleep, then wake it. Ctrl+C ends preview.',
+    }
+    if preview:
+        log('Preview only. Keep Bluetooth on. Follow the prompts.')
+    iteration = 0
+    last = None
+    while True:
+        if preview and iteration in prompts:
+            log(prompts[iteration])
+        iteration += 1
+        start = clock()
+        try:
+            target = poll()
+        except StopIteration:
+            return
+        if target in ("mac", "dell") and target != last:
+            emit(target, preview)
+            last = target
+        time.sleep(max(0, 1 - (clock() - start)))
+
+
+def watch(preview, trigger=keychron_trigger):
     # Share the lock with the original watcher during upgrades.
     lock = open('/run/keychron-kvm.lock', 'a')
     try:
@@ -262,30 +307,11 @@ def watch(preview):
     last = None
     while True:
         try:
-            with ExitStack() as stack:
-                paths = devices()
-                q = os.open(paths['query'], os.O_RDWR|os.O_NONBLOCK)
-                stack.callback(os.close, q)
-                e = os.open(paths['event'], os.O_RDONLY|os.O_NONBLOCK)
-                stack.callback(os.close, e)
-                log('Receiver ready', paths)
+            with trigger() as poll:
+                log('Receiver ready')
                 last = None
-                det = Detector()
-                if preview:
-                    log('Preview only. Keep Bluetooth on. Follow the prompts.')
-                prompts = {5:'Flip to 2.4 GHz now', 20:'Flip to Bluetooth now',
-                           35:'Flip to 2.4 GHz again', 50:'Leave it untouched for sleep, then wake it. Ctrl+C ends preview.'}
-                i = 0
-                while True:
-                    if preview and i in prompts:
-                        log(prompts[i])
-                    i += 1
-                    start = clock()
-                    reply, event = sample(q, e)
-                    target = det.update(reply, event, clock())
-                    if target:
-                        apply(target, preview)
-                    time.sleep(max(0, 1-(clock()-start)))
+                follow(poll, preview, apply)
+                return
         except OSError as err:
             if str(err) != last:
                 log('Holding:', err)
