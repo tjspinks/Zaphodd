@@ -17,3 +17,18 @@ follow(events.__next__, True, print)
 ```
 
 Expected selections are dell and mac, each once with preview enabled. See the fake trigger tests in test_zaphodd.py. No plugin discovery or untrusted code loading is required.
+
+## Slow displays and rapid flips
+
+The live service polls while one worker changes the monitors. The worker keeps only the latest confirmed waiting selection and checks the layout again before writing. It never cancels an in-flight monitor command. A receiver failure clears the queue. A partial change can leave a split that needs a manual command. Preview never starts a writer.
+
+Optional `[timing]` values in /etc/zaphodd.ini apply after service restart. Polling and debounce also apply to preview. Durations are seconds.
+
+| Setting | Default | Range |
+|---|---|---|
+| poll_seconds | 1 | 0.5–2 |
+| reply_count | 2 | 2–5 consecutive replies |
+| miss_count | 3 | 2–5 misses plus a matching disconnect event |
+| settle_seconds | 4 | 0–10 before verification in live mode |
+
+Shorter intervals may affect battery life. Test sleep in preview before using a new setting. These controls cannot distinguish a power loss from a Bluetooth switch.
