@@ -2,7 +2,6 @@
 """Zaphodd switches two displays when a Keychron K4 Ultra changes radio modes."""
 import argparse
 import configparser
-import fcntl
 import os
 import re
 import select
@@ -11,6 +10,7 @@ import sys
 import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
+from typing import Protocol
 
 CONFIG = Path("/etc/zaphodd.ini")
 SCREENS = {}
@@ -157,19 +157,48 @@ def show(side, value):
     print(f"{side.title():5}  {source:4}  {INPUTS[value]}", flush=True)
 
 
-def switch(mode, automatic=False):
+class DisplayBackend(Protocol):
+    """Session-local IDs, current input code, selectable codes and one write."""
+
+    def discover(self) -> dict[str, str]: ...
+    def read(self, device: str) -> int: ...
+    def inputs(self, device: str) -> set[int] | None: ...
+    def select(self, device: str, value: int) -> None: ...
+
+
+class LinuxDDC:
+    """Linux transport. Keep the installed CLI a single isolated Python file."""
+
+    def discover(self):
+        return discover()
+
+    def read(self, device):
+        return read(device)
+
+    def inputs(self, device):
+        # Capabilities strings are optional and sometimes incomplete.
+        return None
+
+    def select(self, device, value):
+        ddc("--bus", device, "--noverify", "setvcp", "60", hex(value))
+
+
+def switch(mode, automatic=False, *, backend: DisplayBackend | None = None):
     global deadline
-    deadline = time.monotonic()+36
-    buses = discover()
+    deadline = time.monotonic() + 36
+    backend = LinuxDDC() if backend is None else backend
+    buses = backend.discover()
+    if set(buses) != set(SCREENS) or len(set(buses.values())) != len(SCREENS):
+        raise RuntimeError("Missing or ambiguous display identity. No writes sent.")
     old = {}
     for s in SCREENS:
         for attempt in range(3):
             try:
-                old[s] = read(buses[s])
+                old[s] = backend.read(buses[s])
                 break
             except (RuntimeError, subprocess.TimeoutExpired) as exc:
                 if attempt == 2:
-                    raise RuntimeError(f"{s} HP bus {buses[s]} before switch: {exc}. No writes sent.")
+                    raise RuntimeError(f"{s} display {buses[s]} before switch: {exc}. No writes sent.")
                 time.sleep(attempt+1)
     if automatic:
         sources = {old[s] == SCREENS[s][1] for s in SCREENS}
@@ -188,10 +217,14 @@ def switch(mode, automatic=False):
             targets[s] = mac if MODES[mode][i] == "Mac" else dell
     changed = [s for s in SCREENS if targets[s] != old[s]]
     for s in changed:
+        supported = backend.inputs(buses[s])
+        if supported is not None and targets[s] not in supported:
+            raise RuntimeError(f"{s}: unsupported target. No writes sent.")
+    for s in changed:
         try:
-            ddc("--bus", buses[s], "--noverify", "setvcp", "60", hex(targets[s]))
+            backend.select(buses[s], targets[s])
         except (RuntimeError, subprocess.TimeoutExpired) as exc:
-            raise RuntimeError(f"{s} HP bus {buses[s]} sending input change: {exc}. Check both screens.")
+            raise RuntimeError(f"{s} display {buses[s]} sending input change: {exc}. Check both screens.")
     if changed:
         time.sleep(4)
     pending = dict.fromkeys(changed, "no response")
@@ -201,7 +234,7 @@ def switch(mode, automatic=False):
         time.sleep(delay)
         for s in list(pending):
             try:
-                value = read(buses[s])
+                value = backend.read(buses[s])
                 if value == targets[s]:
                     del pending[s]
                 else:
@@ -210,15 +243,23 @@ def switch(mode, automatic=False):
                 pending[s] = str(exc)
     for s in SCREENS:
         if s in pending:
-            print(f"{s} HP bus {buses[s]}: switch sent, verification inconclusive ({pending[s]}). Run sudo /usr/local/sbin/zaphodd status.", file=sys.stderr)
+            print(f"{s} display {buses[s]}: switch sent, verification inconclusive ({pending[s]}). Run sudo /usr/local/sbin/zaphodd status.", file=sys.stderr)
         else:
             show(s, targets[s])
     return int(bool(pending))
 
 
-def locked_switch(mode, automatic=False):
-    with open("/run/hp-monitors.lock", "a") as lock:
+@contextmanager
+def linux_lock(path):
+    import fcntl
+
+    with open(path, "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+def locked_switch(mode, automatic=False):
+    with linux_lock("/run/hp-monitors.lock"):
         return switch(mode, automatic)
 
 
@@ -299,11 +340,15 @@ def follow(poll, preview, emit):
 
 def watch(preview, trigger=keychron_trigger):
     # Share the lock with the original watcher during upgrades.
-    lock = open('/run/keychron-kvm.lock', 'a')
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX|fcntl.LOCK_NB)
-    except BlockingIOError:
-        sys.exit('Watcher active. Stop zaphodd.service before preview.')
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(linux_lock("/run/keychron-kvm.lock"))
+        except BlockingIOError:
+            sys.exit("Watcher active. Stop zaphodd.service before preview.")
+        watch_sessions(preview, trigger)
+
+
+def watch_sessions(preview, trigger):
     last = None
     while True:
         try:
