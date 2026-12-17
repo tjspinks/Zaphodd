@@ -5,6 +5,8 @@ with any keyboard, or let a supported Keychron receiver trigger the switch.
 
 [Quick start](#quick-start) · [Manual-only setup](#manual-only-setup) · [Preview automatic switching](#preview-automatic-switching) · [Reference desk](examples/macbook-startech-dell.md) · [Roadmap](#roadmap)
 
+**Trying another setup?** See [hardware reports](HARDWARE.md) or [contribute a result or test](CONTRIBUTING.md). A failed check helps too. You can contribute without a Keychron.
+
 ## Quick start
 
 - **Receiver host:** The Linux computer running Zaphodd. It needs direct or
