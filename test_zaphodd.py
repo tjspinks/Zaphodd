@@ -1,11 +1,14 @@
 """Hardware-free tests. Run with python3 -m unittest -v."""
+import io
 import itertools
 import socket
+import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import zaphodd as kvm
 
@@ -17,6 +20,102 @@ Display 2
    I2C bus: /dev/i2c-2
    Serial number: PANEL-L
 """
+
+
+class DiagnosticTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.ini = Path(temp.name) / "local.ini"
+        self.receiver = {"query": "/dev/hidraw100", "event": "/dev/hidraw101"}
+
+    def run_diagnostic(self, mode, detected=DISPLAYS, inputs=("0x11", "0x0f"),
+                       receiver=None, accessible=True):
+        def ddc(*args):
+            if args == ("detect",):
+                if isinstance(detected, Exception):
+                    raise detected
+                return detected
+            self.assertEqual(args[2:], ("getvcp", "60"), args)
+            index = {"18": 0, "2": 1}[args[1]]
+            value = inputs[index]
+            if isinstance(value, Exception):
+                raise value
+            return f"VCP code 0x60 (sl={value})"
+
+        output = io.StringIO()
+        with (patch.object(sys, "argv", ["zaphodd", mode]),
+              patch.object(kvm, "CONFIG", self.ini),
+              patch.object(kvm, "ddc", side_effect=ddc) as probe,
+              patch.object(kvm, "devices", return_value=self.receiver,
+                           side_effect=receiver),
+              patch.object(kvm.os, "access", return_value=accessible),
+              patch.object(kvm, "locked_switch") as switch,
+              patch.object(kvm, "watch") as watch,
+              patch.object(kvm, "load_config", wraps=kvm.load_config) as config,
+              redirect_stdout(output)):
+            result = kvm.main()
+            switch.assert_not_called()
+            watch.assert_not_called()
+            if mode == "discover":
+                config.assert_not_called()
+
+        report = output.getvalue()
+        for private in ("PANEL-R", "PANEL-L", "/dev/", "private-host", "VCP code"):
+            self.assertNotIn(private, report)
+        return result, report, probe.call_args_list
+
+    def test_inventory_without_config_does_not_switch(self):
+        status, report, calls = self.run_diagnostic("discover")
+        self.assertEqual(status, 0)
+        self.assertIn("2 display(s) detected", report)
+        self.assertIn("HDMI-1 (0x11)", report)
+        self.assertIn("DisplayPort-1 (0x0f)", report)
+        self.assertIn("supported interfaces found and accessible", report)
+        self.assertEqual(calls, [call("detect"), call("--bus", "18", "getvcp", "60"),
+                                 call("--bus", "2", "getvcp", "60")])
+
+    def test_doctor_maps_sides_and_checks_both_active_input_states(self):
+        self.ini.write_text(PROFILE.read_text().replace("REPLACE_LEFT", "PANEL-L")
+                            .replace("REPLACE_RIGHT", "PANEL-R"))
+        for inputs, right_source in [(("0x11", "0x11"), "HDMI-1"),
+                                     (("0x0f", "0x0f"), "DisplayPort-1")]:
+            with self.subTest(inputs=inputs):
+                status, report, _ = self.run_diagnostic("doctor", inputs=inputs)
+                self.assertEqual(status, 0)
+                self.assertIn("configured right; " + right_source, report)
+                self.assertIn("configured left; " + right_source, report)
+
+    def test_duplicate_serial_and_inactive_input_are_redacted(self):
+        status, report, _ = self.run_diagnostic(
+            "doctor", detected=DISPLAYS.replace("PANEL-L", "PANEL-R"),
+            inputs=(subprocess.TimeoutExpired("/dev/private-host", 5), "0x12"),
+            receiver=OSError("/dev/private-host: receiver not matched"))
+        self.assertEqual(status, 1)
+        self.assertEqual(report.count("ambiguous EDID text serial"), 2)
+        self.assertIn("input read failed", report)
+        self.assertIn("input 0x12 (not supported", report)
+        self.assertIn("no unique supported receiver found", report)
+
+    def test_missing_serial_and_receiver_permissions(self):
+        status, report, _ = self.run_diagnostic(
+            "discover", detected=DISPLAYS.replace("Serial number: PANEL-R",
+                                                   "Serial number:"),
+            accessible=False)
+        self.assertEqual(status, 1)
+        self.assertIn("no EDID text serial", report)
+        self.assertIn("supported, but permission denied", report)
+
+    def test_ddc_permission_and_missing_tool(self):
+        for error, expected in [(RuntimeError("/dev/private-host: Permission denied"),
+                                 "DDC: permission denied"),
+                                (FileNotFoundError("/dev/private-host"),
+                                 "DDC: ddcutil not found")]:
+            with self.subTest(error=error):
+                status, report, calls = self.run_diagnostic("discover", detected=error)
+                self.assertEqual(status, 1)
+                self.assertIn(expected, report)
+                self.assertEqual(calls, [call("detect")])
 
 
 class KVMTests(unittest.TestCase):
