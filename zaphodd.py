@@ -8,6 +8,8 @@ import select
 import subprocess
 import sys
 import time
+from dataclasses import dataclass
+from threading import Condition, Thread
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Protocol
@@ -22,6 +24,42 @@ MODES = {
 }
 INPUTS = {0x11: "HDMI", 0x0F: "DisplayPort"}
 clock = time.monotonic
+
+
+@dataclass(frozen=True)
+class Timing:
+    poll_seconds: float = 1.0
+    reply_count: int = 2
+    miss_count: int = 3
+    settle_seconds: float = 4.0
+
+
+TIMING = Timing()
+
+
+def load_timing(path):
+    config = configparser.ConfigParser(interpolation=None)
+    with path.open() as stream:
+        config.read_file(stream)
+    if "timing" not in config:
+        return Timing()
+    section = config["timing"]
+    limits = {
+        "poll_seconds": (float, 0.5, 2.0),
+        "reply_count": (int, 2, 5),
+        "miss_count": (int, 2, 5),
+        "settle_seconds": (float, 0, 10),
+    }
+    values = {}
+    for name, raw in section.items():
+        if name not in limits:
+            raise ValueError(f"Unknown timing option {name}")
+        kind, minimum, maximum = limits[name]
+        value = kind(raw)
+        if not minimum <= value <= maximum:
+            raise ValueError(f"{name} must be between {minimum} and {maximum}")
+        values[name] = value
+    return Timing(**values)
 
 
 def load_config(path):
@@ -80,7 +118,7 @@ class Detector:
         if reply:
             self.hits += 1
             self.misses = 0
-            if self.hits >= 2:
+            if self.hits >= TIMING.reply_count:
                 old = self.state
                 self.state = True
                 self.loss = None
@@ -94,14 +132,14 @@ class Detector:
             self.misses += 1
             if self.misses == 1:
                 self.loss = now
-            if self.misses == 3:
+            if self.misses == TIMING.miss_count:
                 if self.state is None:
                     log('Baseline: no 2.4 GHz reply. Holding.')
                     self.loss = None
                 else:
-                    log('Three missed replies. Checking disconnect signal.')
+                    log('Miss threshold reached. Checking disconnect signal.')
                 self.state = False
-            if self.misses >= 3 and self.loss is not None:
+            if self.misses >= TIMING.miss_count and self.loss is not None:
                 if now - self.loss > 10:
                     self.loss = None
                     log('No matching event. Holding.')
@@ -226,7 +264,7 @@ def switch(mode, automatic=False, *, backend: DisplayBackend | None = None):
         except (RuntimeError, subprocess.TimeoutExpired) as exc:
             raise RuntimeError(f"{s} display {buses[s]} sending input change: {exc}. Check both screens.")
     if changed:
-        time.sleep(4)
+        time.sleep(TIMING.settle_seconds)
     pending = dict.fromkeys(changed, "no response")
     for delay in (0, 1, 2, 3, 4, 5):
         if not pending or time.monotonic()+delay >= deadline:
@@ -280,7 +318,7 @@ def sample(q, e):
     if os.write(q, b'\x00\x01'+bytes(31)) != 33:
         raise OSError('Short HID write')
     reply = event = False
-    end = clock()+0.8
+    end = clock() + min(0.8, TIMING.poll_seconds * 0.8)
     while clock()<end:
         for fd in select.select([q, e],[],[], max(0, end-clock()))[0]:
             data = os.read(fd, 64)
@@ -321,13 +359,12 @@ def follow(poll, preview, emit):
     }
     if preview:
         log('Preview only. Keep Bluetooth on. Follow the prompts.')
-    iteration = 0
+    started = clock()
     last = None
     while True:
-        if preview and iteration in prompts:
-            log(prompts[iteration])
-        iteration += 1
         start = clock()
+        while preview and prompts and start - started >= min(prompts):
+            log(prompts.pop(min(prompts)))
         try:
             target = poll()
         except StopIteration:
@@ -335,7 +372,7 @@ def follow(poll, preview, emit):
         if target in ("mac", "dell") and target != last:
             emit(target, preview)
             last = target
-        time.sleep(max(0, 1 - (clock() - start)))
+        time.sleep(max(0, TIMING.poll_seconds - (clock() - start)))
 
 
 def watch(preview, trigger=keychron_trigger):
@@ -348,6 +385,49 @@ def watch(preview, trigger=keychron_trigger):
         watch_sessions(preview, trigger)
 
 
+class LatestSelection:
+    """One writer, at most one waiting target. Keep polling while DDC settles."""
+
+    def __init__(self, action):
+        self.action = action
+        self.condition = Condition()
+        self.pending = None
+        self.stopping = False
+        self.worker = Thread(target=self._work, name="monitor-writer")
+
+    def __enter__(self):
+        self.worker.start()
+        return self
+
+    def __exit__(self, kind, exc, traceback):
+        with self.condition:
+            self.stopping = True
+            if kind is not None:
+                # Transport loss invalidates any queued choice. Rebaseline on reconnect.
+                self.pending = None
+            self.condition.notify()
+        self.worker.join()
+
+    def submit(self, target, preview):
+        if preview:
+            raise ValueError("Preview must bypass the writer")
+        with self.condition:
+            self.pending = target
+            self.condition.notify()
+
+    def _work(self):
+        while True:
+            with self.condition:
+                self.condition.wait_for(lambda: self.stopping or self.pending is not None)
+                if self.pending is None:
+                    return
+                target, self.pending = self.pending, None
+            try:
+                self.action(target, False)
+            except Exception as error:
+                log("Monitor action failed. Check status.", error)
+
+
 def watch_sessions(preview, trigger):
     last = None
     while True:
@@ -355,7 +435,11 @@ def watch_sessions(preview, trigger):
             with trigger() as poll:
                 log('Receiver ready')
                 last = None
-                follow(poll, preview, apply)
+                if preview:
+                    follow(poll, True, apply)
+                else:
+                    with LatestSelection(apply) as writer:
+                        follow(poll, False, writer.submit)
                 return
         except OSError as err:
             if str(err) != last:
@@ -365,12 +449,15 @@ def watch_sessions(preview, trigger):
 
 
 def main():
+    global TIMING
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", nargs="?", default="preview",
                         choices=["preview", "run", "status", "swap", *MODES])
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error("Run with sudo on the Linux receiver host.")
+    if args.mode in ("preview", "run"):
+        TIMING = load_timing(CONFIG) if CONFIG.exists() else Timing()
     if args.mode != "preview":
         SCREENS.update(load_config(CONFIG))
     if args.mode in ("preview", "run"):
