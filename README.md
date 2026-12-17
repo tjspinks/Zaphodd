@@ -3,7 +3,7 @@
 **Switch two monitors between two computers from Linux.** Switch manually
 with any keyboard, or let a supported Keychron receiver trigger the switch.
 
-[Quick start](#quick-start) · [Manual-only setup](#manual-only-setup) · [Preview automatic switching](#preview-automatic-switching) · [Reference desk](examples/macbook-startech-dell.md) · [Roadmap](#roadmap)
+[Quick start](#quick-start) · [Manual-only setup](#manual-only-setup) · [Preview automatic switching](#preview-automatic-switching) · [Reference desk](examples/macbook-startech-dell.md) · [Roadmap](#roadmap) · [MIT license](LICENSE)
 
 **Trying another setup?** See [hardware reports](HARDWARE.md) or [contribute a result or test](CONTRIBUTING.md). A failed check helps too. You can contribute without a Keychron.
 
@@ -111,6 +111,8 @@ Use HDMI-1, HDMI-2, DP-1, DP-2, DisplayPort-1, DisplayPort-2, or a monitor-speci
 
 ## Roadmap
 
+Host aliases and per-display input codes are implemented. [#5](https://github.com/tjspinks/Zaphodd/issues/5) still needs a verified setup with another Bluetooth host. [Send a hardware report](https://github.com/tjspinks/Zaphodd/issues/new?template=hardware.md) if you can test one.
+
 Checked items are complete. The checklist lives in the README so you can track progress in your own fork. Each link opens the upstream issue with acceptance criteria.
 
 **New here?** Start with the [quick start](#quick-start) and pick an unchecked task. Fork the repo, create a branch and run `python3 -m unittest -v`. You can keep the change in your fork or open a PR linking the issue. Include your test results and redact hardware identifiers.
@@ -125,9 +127,9 @@ Checked items are complete. The checklist lives in the README so you can track p
 
 - [x] [#8 · Make manual switching usable with any keyboard](https://github.com/tjspinks/Zaphodd/issues/8)
 - [ ] [#1 · Test sleep and wake without moving displays](https://github.com/tjspinks/Zaphodd/issues/1)
-- [ ] [#6 · Handle rapid flips, slow DDC responses and configurable timing](https://github.com/tjspinks/Zaphodd/issues/6)
-- [ ] [#9 · Separate switch triggers from monitor actions](https://github.com/tjspinks/Zaphodd/issues/9)
-- [ ] [#10 · Isolate Linux DDC and platform-specific device access](https://github.com/tjspinks/Zaphodd/issues/10)
+- [x] [#6 · Handle rapid flips, slow DDC responses and configurable timing](https://github.com/tjspinks/Zaphodd/issues/6)
+- [x] [#9 · Separate switch triggers from monitor actions](https://github.com/tjspinks/Zaphodd/issues/9)
+- [x] [#10 · Isolate Linux DDC and platform-specific device access](https://github.com/tjspinks/Zaphodd/issues/10)
 - [ ] [#3 · Support one or more monitors and named display layouts](https://github.com/tjspinks/Zaphodd/issues/3) — After #5.
 - [ ] [#11 · Guide first-time setup with zaphodd init](https://github.com/tjspinks/Zaphodd/issues/11) — After #3, #4 and #5.
 
@@ -198,6 +200,8 @@ Run `sudo /usr/local/sbin/zaphodd MODE` on Linux. From a Mac with SSH access, us
 The watcher preserves split layouts. Use `mac` or `dell` to leave split mode. Stop the service before previewing again. Restart it after editing the config.
 
 ## How it works
+
+For driver examples, see the [trigger contract and optional timing settings](TRIGGERS.md) and [display adapter guide](BACKENDS.md).
 
 1. Find the receiver by USB ID and HID descriptor signatures, independent of device numbering. Open the two vendor interfaces only. The program never reads the keyboard's typing interface.
 2. Send the VIA protocol version query on usage page `0xFF60` about once per second. Two consecutive replies beginning `01 00 0c` after an offline baseline select the Dell.
