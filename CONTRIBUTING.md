@@ -30,4 +30,4 @@ Small tasks you can take independently include documenting a different cable pat
 
 ## Thanks
 
-[@atom2558](https://github.com/atom2558) contributed the [manual path and tests](https://github.com/tjspinks/Zaphodd/pull/15) and the [general quick start and reference desk](https://github.com/tjspinks/Zaphodd/pull/16).
+[@atom2558](https://github.com/atom2558) contributed the [manual path and tests](https://github.com/tjspinks/Zaphodd/pull/15), the [general quick start and reference desk](https://github.com/tjspinks/Zaphodd/pull/16) and the [read-only desk diagnostics](https://github.com/tjspinks/Zaphodd/pull/18).

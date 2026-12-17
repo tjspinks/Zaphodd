@@ -61,6 +61,23 @@ prevents both writes. A display can still fail after a write starts. Use its
 physical input menu if needed, then use `status` and a known working `mac` or
 `dell` command to recover.
 
+### Read-only diagnostics
+
+- Before configuring, run `python3 -I zaphodd.py discover` to check display
+  discovery, reported inputs and optional receiver access. With an INI in
+  place, run `python3 -I zaphodd.py doctor` to compare the detected displays
+  with its left/right mapping. Both reports omit serial numbers and raw device
+  output. For the local serials needed in the INI, use `sudo ddcutil detect`;
+  don't paste its full output into reports.
+- First run a diagnostic while the monitors show the Linux receiver host. Use
+  the monitors' own controls to select the other host, then run it again from
+  Linux. Try direct cables before repeating with each dock or adapter. Both
+  reads should work without either command changing the active input.
+- A permission result describes access for the user who ran the command. After
+  reviewing the script, repeat with `sudo` if this is how you'll run Zaphodd.
+  An unsupported or absent receiver doesn't prevent manual switching. The
+  commands do not run preview or verify automatic switching.
+
 **Optional shortcut.** Install the script in a root-owned location.
 
 ```bash
@@ -81,7 +98,7 @@ Checked items are complete. The checklist lives in the README so you can track p
 ### P0 · Make a second desk easy to configure
 
 - [x] [#7 · Lead the README with a general setup guide and move the original desk to examples](https://github.com/tjspinks/Zaphodd/issues/7)
-- [ ] [#4 · Add zaphodd discover and doctor for display and receiver checks](https://github.com/tjspinks/Zaphodd/issues/4)
+- [x] [#4 · Add zaphodd discover and doctor for display and receiver checks](https://github.com/tjspinks/Zaphodd/issues/4)
 - [ ] [#5 · Make host names and per-display input codes configurable](https://github.com/tjspinks/Zaphodd/issues/5)
 
 ### P1 · Support more layouts and separate the hardware interfaces

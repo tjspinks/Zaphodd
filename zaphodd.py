@@ -126,30 +126,133 @@ def ddc(*args):
     return p.stdout
 
 
-def discover():
-    buses = {}
-    output = ddc("detect")
+def display_inventory(output):
+    """Yield bus and optional EDID serial for each detected DDC display."""
     for block in re.split(r"(?m)^Display\s+\d+[ \t]*$", output)[1:]:
         bus = re.search(r"I2C bus:\s*/dev/i2c-(\d+)", block)
-        sn = re.search(r"(?m)^\s*Serial number:\s*(\S+)", block)
-        if not bus or not sn:
-            continue
+        sn = re.search(r"(?m)^\s*Serial number:[ \t]*(\S[^\r\n]*)", block)
+        if bus:
+            yield bus[1], sn[1].strip() if sn else None
+
+
+def discover():
+    buses = {}
+    for bus, detected_serial in display_inventory(ddc("detect")):
         for side, (serial, _, _) in SCREENS.items():
-            if sn[1] == serial:
+            if detected_serial == serial:
                 if side in buses:
                     raise RuntimeError("Duplicate serial for " + side)
-                buses[side] = bus[1]
+                buses[side] = bus
     if len(set(buses.values())) != 2:
         raise RuntimeError("Could not identify both HPs. Wake both screens and run sudo ddcutil detect.")
     return buses
 
 
+def input_value(output):
+    match = re.search(r"\bsl\s*=\s*0x([0-9a-f]+)", output, re.I)
+    return int(match[1], 16) if match else None
+
+
 def read(bus):
     out = ddc("--bus", bus, "getvcp", "60")
-    m = re.search(r"\bsl\s*=\s*0x([0-9a-f]+)", out, re.I)
-    if not m or int(m[1], 16) not in INPUTS:
+    value = input_value(out)
+    if value not in INPUTS:
         raise RuntimeError("Unrecognized input: " + out.strip())
-    return int(m[1], 16)
+    return value
+
+
+def access_error(exc):
+    # Do not expose stderr, exception paths, EDID or HID payloads.
+    return (isinstance(exc, PermissionError)
+            or re.search(r"permission denied|operation not permitted|\bEACCES\b",
+                         str(exc), re.I) is not None)
+
+
+def diagnose(check_setup=False):
+    """Read only; print a shareable report without hardware identifiers."""
+    problems = False
+    config = None
+    if check_setup:
+        try:
+            config = load_config(CONFIG)
+        except FileNotFoundError:
+            print("Configuration: not set up. Use discover, then fill the example INI.")
+        except PermissionError:
+            print("Configuration: permission denied. Check file access.")
+            problems = True
+        except (OSError, ValueError, KeyError, configparser.Error):
+            print("Configuration: invalid or unreadable. Check both display mappings.")
+            problems = True
+
+    try:
+        rows = list(display_inventory(ddc("detect")))
+    except FileNotFoundError:
+        print("DDC: ddcutil not found. Install it before checking the displays.")
+        rows, problems = [], True
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+        if access_error(exc):
+            print("DDC: permission denied. Check access to the Linux I2C devices.")
+        else:
+            print("DDC: detection failed. Wake the displays; check DDC/CI and the cable path.")
+        rows, problems = [], True
+    else:
+        print("DDC: {} display(s) detected.".format(len(rows)))
+        if len(rows) < 2:
+            print("Wake both displays and check DDC/CI, cables and adapters.")
+            problems = True
+
+    for index, (bus, serial) in enumerate(rows, 1):
+        if not serial:
+            mapping = "no EDID text serial"
+            problems = True
+        elif sum(other_serial == serial for _, other_serial in rows) > 1:
+            mapping = "ambiguous EDID text serial"
+            problems = True
+        elif config:
+            side = next((side for side, item in config.items() if item[0] == serial), None)
+            mapping = f"configured {side}" if side else "not in configuration"
+            problems |= side is None
+        else:
+            mapping = "unique EDID text serial"
+        try:
+            value = input_value(ddc("--bus", bus, "getvcp", "60"))
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+            if access_error(exc):
+                source = "input permission denied; check I2C access"
+            else:
+                source = "input read failed; check DDC/CI on both cable paths"
+            problems = True
+        else:
+            if value in INPUTS:
+                source = f"{INPUTS[value]}-1 (0x{value:02x})"
+            elif value is None:
+                source = "input not reported; check DDC/CI support"
+                problems = True
+            else:
+                source = f"input 0x{value:02x} (not supported by this configuration)"
+                problems = True
+        print(f"Display {index}: {mapping}; {source}.")
+
+    if config:
+        for side, (serial, _, _) in config.items():
+            if not any(observed == serial for _, observed in rows):
+                print(f"Configured {side} display not detected. Recheck the cable and mapping.")
+                problems = True
+
+    try:
+        receiver = devices()
+    except PermissionError:
+        print("Receiver: permission denied while reading descriptors. Check device access.")
+    except OSError:
+        print("Receiver: no unique supported receiver found. Reconnect it or use manual mode.")
+    else:
+        if (os.access(receiver["query"], os.R_OK | os.W_OK)
+                and os.access(receiver["event"], os.R_OK)):
+            print("Receiver: supported interfaces found and accessible.")
+        else:
+            print("Receiver: supported, but permission denied. Check access to both interfaces.")
+    print("Receiver is optional for manual switching. No inputs were changed.")
+    return int(problems)
 
 
 def show(side, value):
@@ -296,8 +399,10 @@ def watch(preview):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", nargs="?", default="preview",
-                        choices=["preview", "run", "status", "swap", *MODES])
+                        choices=["preview", "run", "status", "discover", "doctor", "swap", *MODES])
     args = parser.parse_args()
+    if args.mode in ("discover", "doctor"):
+        return diagnose(check_setup=args.mode == "doctor")
     if os.geteuid() != 0:
         parser.error("Run with sudo on the Linux receiver host.")
     if args.mode != "preview":
