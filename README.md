@@ -5,6 +5,8 @@ with any keyboard, or let a supported Keychron receiver trigger the switch.
 
 [Quick start](#quick-start) · [Manual-only setup](#manual-only-setup) · [Preview automatic switching](#preview-automatic-switching) · [Reference desk](examples/macbook-startech-dell.md) · [Roadmap](#roadmap)
 
+**Trying another setup?** See [hardware reports](HARDWARE.md) or [contribute a result or test](CONTRIBUTING.md). A failed check helps too. You can contribute without a Keychron.
+
 ## Quick start
 
 - **Receiver host:** The Linux computer running Zaphodd. It needs direct or
@@ -14,9 +16,7 @@ with any keyboard, or let a supported Keychron receiver trigger the switch.
   mode. It only supplies video and keyboard input; it does not run Zaphodd.
   The `mac` and `dell` commands name input sets, not required computer brands.
 - **Two monitors:** Enable DDC/CI in their menus. Each needs a distinct EDID
-  text serial. **Each monitor currently requires one HDMI-1 input (`0x11`) and one
-  DisplayPort-1 input (`0x0f`).** Either computer can use either input. Other
-  input codes are tracked in [#5](https://github.com/tjspinks/Zaphodd/issues/5). Some docks or displays
+  text serial and two distinct, selectable input codes. Some docks or displays
   block DDC/CI when their input is inactive, so test this in both directions.
 - **Keyboard and pointer:** Manual mode works without a receiver. Automatic
   mode currently targets the Keychron K4 Ultra 8K with Ultra-Link 8K receiver
@@ -46,7 +46,7 @@ Start in the [downloaded project](https://github.com/tjspinks/Zaphodd/archive/re
    `sudo ddcutil detect`. Note each display's **text** serial.
 2. Copy `zaphodd.example.ini` to `/etc/zaphodd.ini` if no configuration exists.
    In [the config template](zaphodd.example.ini), replace both serials. For each
-   monitor, swap `0x11` and `0x0f` if your cables are reversed. The
+   monitor, set the inputs according to your cables (see [input mapping](#input-mapping)). The
    names `mac` and `dell` identify the two input sets, not required brands.
 3. From the checkout, run `sudo python3 -I zaphodd.py status`. It should show
    both inputs. Try `dell` and `mac` one at a time, checking `status` after
@@ -59,6 +59,23 @@ prevents both writes. A display can still fail after a write starts. Use its
 physical input menu if needed, then use `status` and a known working `mac` or
 `dell` command to recover.
 
+### Read-only diagnostics
+
+- Before configuring, run `python3 -I zaphodd.py discover` to check display
+  discovery, reported inputs and optional receiver access. With an INI in
+  place, run `python3 -I zaphodd.py doctor` to compare the detected displays
+  with its left/right mapping. Both reports omit serial numbers and raw device
+  output. For the local serials needed in the INI, use `sudo ddcutil detect`;
+  don't paste its full output into reports.
+- First run a diagnostic while the monitors show the Linux receiver host. Use
+  the monitors' own controls to select the other host, then run it again from
+  Linux. Try direct cables before repeating with each dock or adapter. Both
+  reads should work without either command changing the active input.
+- A permission result describes access for the user who ran the command. After
+  reviewing the script, repeat with `sudo` if this is how you'll run Zaphodd.
+  An unsupported or absent receiver doesn't prevent manual switching. The
+  commands do not run preview or verify automatic switching.
+
 **Optional shortcut.** Install the script in a root-owned location.
 
 ```bash
@@ -70,6 +87,28 @@ Configure your desktop's shortcut to launch a terminal running
 make the script user-writable, add a passwordless sudo rule, or bind the
 shortcut to an editable script in a home directory.
 
+### Input mapping
+
+The original keys and commands still work. Add an optional `[hosts]` section to give each side a command alias. For example, `sudo /usr/local/sbin/zaphodd work` below selects HDMI-1 on the left and DP-2 on the right. The second computer uses HDMI-2 and DP-1. This illustrates the configuration only.
+
+```ini
+[hosts]
+mac = work
+dell = personal
+
+[left]
+serial = REPLACE_LEFT
+mac = HDMI-1
+dell = HDMI-2
+
+[right]
+serial = REPLACE_RIGHT
+mac = DP-2
+dell = DP-1
+```
+
+Use HDMI-1, HDMI-2, DP-1, DP-2, DisplayPort-1, DisplayPort-2, or a monitor-specific numeric code from 1 to 255 (decimal or hex). Check `sudo ddcutil --display 1 capabilities` and confirm with `getvcp 60` while each input is selected. USB-C codes vary. An unmapped current input is visible in status and blocks switching until you correct the mapping or select a known input manually. Alias names are case-insensitive and must be distinct from other commands. Restart the service after editing.
+
 ## Roadmap
 
 Checked items are complete. The checklist lives in the README so you can track progress in your own fork. Each link opens the upstream issue with acceptance criteria.
@@ -79,7 +118,7 @@ Checked items are complete. The checklist lives in the README so you can track p
 ### P0 · Make a second desk easy to configure
 
 - [x] [#7 · Lead the README with a general setup guide and move the original desk to examples](https://github.com/tjspinks/Zaphodd/issues/7)
-- [ ] [#4 · Add zaphodd discover and doctor for display and receiver checks](https://github.com/tjspinks/Zaphodd/issues/4)
+- [x] [#4 · Add zaphodd discover and doctor for display and receiver checks](https://github.com/tjspinks/Zaphodd/issues/4)
 - [ ] [#5 · Make host names and per-display input codes configurable](https://github.com/tjspinks/Zaphodd/issues/5)
 
 ### P1 · Support more layouts and separate the hardware interfaces
