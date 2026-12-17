@@ -5,6 +5,8 @@ with any keyboard, or let a supported Keychron receiver trigger the switch.
 
 [Quick start](#quick-start) · [Manual-only setup](#manual-only-setup) · [Preview automatic switching](#preview-automatic-switching) · [Reference desk](examples/macbook-startech-dell.md) · [Roadmap](#roadmap)
 
+**Trying another setup?** See [hardware reports](HARDWARE.md) or [contribute a result or test](CONTRIBUTING.md). A failed check helps too. You can contribute without a Keychron.
+
 ## Quick start
 
 - **Receiver host:** The Linux computer running Zaphodd. It needs direct or
@@ -96,7 +98,7 @@ Checked items are complete. The checklist lives in the README so you can track p
 ### P0 · Make a second desk easy to configure
 
 - [x] [#7 · Lead the README with a general setup guide and move the original desk to examples](https://github.com/tjspinks/Zaphodd/issues/7)
-- [ ] [#4 · Add zaphodd discover and doctor for display and receiver checks](https://github.com/tjspinks/Zaphodd/issues/4)
+- [x] [#4 · Add zaphodd discover and doctor for display and receiver checks](https://github.com/tjspinks/Zaphodd/issues/4)
 - [ ] [#5 · Make host names and per-display input codes configurable](https://github.com/tjspinks/Zaphodd/issues/5)
 
 ### P1 · Support more layouts and separate the hardware interfaces
