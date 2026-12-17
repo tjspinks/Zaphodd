@@ -26,42 +26,6 @@ INPUTS = {0x11: "HDMI", 0x0F: "DisplayPort"}
 clock = time.monotonic
 
 
-@dataclass(frozen=True)
-class Timing:
-    poll_seconds: float = 1.0
-    reply_count: int = 2
-    miss_count: int = 3
-    settle_seconds: float = 4.0
-
-
-TIMING = Timing()
-
-
-def load_timing(path):
-    config = configparser.ConfigParser(interpolation=None)
-    with path.open() as stream:
-        config.read_file(stream)
-    if "timing" not in config:
-        return Timing()
-    section = config["timing"]
-    limits = {
-        "poll_seconds": (float, 0.5, 2.0),
-        "reply_count": (int, 2, 5),
-        "miss_count": (int, 2, 5),
-        "settle_seconds": (float, 0, 10),
-    }
-    values = {}
-    for name, raw in section.items():
-        if name not in limits:
-            raise ValueError(f"Unknown timing option {name}")
-        kind, minimum, maximum = limits[name]
-        value = kind(raw)
-        if not minimum <= value <= maximum:
-            raise ValueError(f"{name} must be between {minimum} and {maximum}")
-        values[name] = value
-    return Timing(**values)
-
-
 def load_config(path):
     config = configparser.ConfigParser(interpolation=None)
     with path.open() as stream:
@@ -311,6 +275,42 @@ def apply(target, preview):
             log("Input verification incomplete. Check status.")
     except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
         log("Monitor error:", exc)
+
+
+@dataclass(frozen=True)
+class Timing:
+    poll_seconds: float = 1.0
+    reply_count: int = 2
+    miss_count: int = 3
+    settle_seconds: float = 4.0
+
+
+TIMING = Timing()
+
+
+def load_timing(path):
+    config = configparser.ConfigParser(interpolation=None)
+    with path.open() as stream:
+        config.read_file(stream)
+    if "timing" not in config:
+        return Timing()
+    section = config["timing"]
+    limits = {
+        "poll_seconds": (float, 0.5, 2.0),
+        "reply_count": (int, 2, 5),
+        "miss_count": (int, 2, 5),
+        "settle_seconds": (float, 0, 10),
+    }
+    values = {}
+    for name, raw in section.items():
+        if name not in limits:
+            raise ValueError(f"Unknown timing option {name}")
+        kind, minimum, maximum = limits[name]
+        value = kind(raw)
+        if not minimum <= value <= maximum:
+            raise ValueError(f"{name} must be between {minimum} and {maximum}")
+        values[name] = value
+    return Timing(**values)
 
 
 def sample(q, e):
