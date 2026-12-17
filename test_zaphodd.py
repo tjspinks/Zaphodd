@@ -211,6 +211,36 @@ class KVMTests(unittest.TestCase):
         ddc.assert_called_once_with("detect")
         self.assertEqual(self.writes, [])
 
+    def test_fake_trigger_holds_and_deduplicates(self):
+        stream = iter([None, "unknown", "dell", "dell", None, "mac", "mac"])
+        calls = []
+        kvm.follow(stream.__next__, True, lambda *args: calls.append(args))
+        self.assertEqual(calls, [("dell", True), ("mac", True)])
+        self.assertFalse(self.writes)
+
+    def test_trigger_errors_propagate_for_reconnect(self):
+        def disconnected():
+            raise OSError("gone")
+        with self.assertRaisesRegex(OSError, "gone"):
+            kvm.follow(disconnected, False, self.fail)
+
+    def test_unknown_hardware_stays_closed(self):
+        with patch.object(kvm, "devices", side_effect=OSError("unknown")), \
+             patch.object(kvm.os, "open") as opened:
+            with self.assertRaises(OSError):
+                with kvm.keychron_trigger():
+                    self.fail()
+            opened.assert_not_called()
+
+    def test_partial_open_closes_first_handle(self):
+        with patch.object(kvm, "devices", return_value={"query":"q", "event":"e"}), \
+             patch.object(kvm.os, "open", side_effect=[44, OSError("gone")]), \
+             patch.object(kvm.os, "close") as close:
+            with self.assertRaises(OSError):
+                with kvm.keychron_trigger():
+                    self.fail()
+            close.assert_called_once_with(44)
+
     def test_split_guard(self):
         self.state["2"] = 15
         kvm.switch("mac", automatic=True)
