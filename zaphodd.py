@@ -20,27 +20,55 @@ MODES = {
     "left": ("Dell", "Mac"),
     "right": ("Mac", "Dell"),
 }
-INPUTS = {0x11: "HDMI", 0x0F: "DisplayPort"}
+INPUTS = {0x11: "HDMI-1", 0x12: "HDMI-2", 0x0F: "DisplayPort-1", 0x10: "DisplayPort-2"}
+DEFAULT_HOSTS = {"mac": "Mac", "dell": "Dell"}
+HOSTS = DEFAULT_HOSTS.copy()
+RESERVED = {*MODES, "preview", "run", "status", "swap", "init", "doctor", "discover"}
 clock = time.monotonic
 
 
-def load_config(path):
+def input_code(value):
+    name = value.strip().lower()
+    for code, label in INPUTS.items():
+        if name in (label.lower(), label.lower().replace("displayport", "dp")):
+            return code
+    if re.fullmatch(r"0x[0-9a-f]{1,2}|[1-9][0-9]{0,2}", name):
+        code = int(name, 0)
+        if 1 <= code <= 255:
+            return code
+    raise ValueError("Expected HDMI-1/2, DP-1/2 or a nonzero byte input code")
+
+
+def input_name(value):
+    return INPUTS.get(value, f"0x{value:02x}")
+
+
+def load_config(path, *, with_hosts=False):
     config = configparser.ConfigParser(interpolation=None)
     with path.open() as stream:
         config.read_file(stream)
+    hosts = DEFAULT_HOSTS.copy()
+    for role, alias in config["hosts"].items() if "hosts" in config else ():
+        if role not in hosts or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{0,31}", alias):
+            raise ValueError("Expected mac/dell aliases made of letters, numbers, hyphens or underscores")
+        if alias.lower() in RESERVED and alias.lower() != role:
+            raise ValueError(f"Reserved host name: {alias}")
+        hosts[role] = alias
+    if hosts["mac"].lower() == hosts["dell"].lower():
+        raise ValueError("Host names must be distinct")
     screens = {}
     for side in ("left", "right"):
         entry = config[side]
         serial = entry["serial"].strip()
-        mac, dell = int(entry["mac"], 0), int(entry["dell"], 0)
+        mac, dell = input_code(entry["mac"]), input_code(entry["dell"])
         if not serial or serial.startswith("REPLACE") or len(serial.split()) != 1:
             raise ValueError(f"Set the {side} serial in {path}")
-        if {mac, dell} != set(INPUTS):
-            raise ValueError("Each display needs HDMI-1 and DisplayPort-1")
+        if mac == dell:
+            raise ValueError("Each display needs two distinct input codes")
         screens[side] = (serial, mac, dell)
     if screens["left"][0] == screens["right"][0]:
         raise ValueError("The two EDID serial numbers must be different")
-    return screens
+    return (screens, hosts) if with_hosts else screens
 
 
 def log(*args):
@@ -156,7 +184,7 @@ def input_value(output):
 def read(bus):
     out = ddc("--bus", bus, "getvcp", "60")
     value = input_value(out)
-    if value not in INPUTS:
+    if value is None or not 1 <= value <= 255:
         raise RuntimeError("Unrecognized input: " + out.strip())
     return value
 
@@ -202,6 +230,11 @@ def diagnose(check_setup=False):
             problems = True
 
     for index, (bus, serial) in enumerate(rows, 1):
+        side = None
+        if sum(other == bus for other, _ in rows) > 1:
+            print(f"Display {index}: ambiguous I2C bus. Check cabling and detection.")
+            problems = True
+            continue
         if not serial:
             mapping = "no EDID text serial"
             problems = True
@@ -223,11 +256,11 @@ def diagnose(check_setup=False):
                 source = "input read failed; check DDC/CI on both cable paths"
             problems = True
         else:
-            if value in INPUTS:
-                source = f"{INPUTS[value]}-1 (0x{value:02x})"
-            elif value is None:
+            if value is None:
                 source = "input not reported; check DDC/CI support"
                 problems = True
+            elif value in (config[side][1:] if side else INPUTS):
+                source = f"{INPUTS[value]} (0x{value:02x})" if value in INPUTS else input_name(value)
             else:
                 source = f"input 0x{value:02x} (not supported by this configuration)"
                 problems = True
@@ -256,8 +289,9 @@ def diagnose(check_setup=False):
 
 
 def show(side, value):
-    source = "Mac" if value == SCREENS[side][1] else "Dell"
-    print(f"{side.title():5}  {source:4}  {INPUTS[value]}", flush=True)
+    _, mac, dell = SCREENS[side]
+    source = HOSTS["mac"] if value == mac else HOSTS["dell"] if value == dell else "Unmapped"
+    print(f"{side.title():5}  {source:4}  {input_name(value)}", flush=True)
 
 
 def switch(mode, automatic=False):
@@ -274,6 +308,10 @@ def switch(mode, automatic=False):
                 if attempt == 2:
                     raise RuntimeError(f"{s} HP bus {buses[s]} before switch: {exc}. No writes sent.")
                 time.sleep(attempt+1)
+    if mode != "status":
+        for side, value in old.items():
+            if value not in SCREENS[side][1:]:
+                raise RuntimeError(f"{side}: unmapped {input_name(value)}. No writes sent.")
     if automatic:
         sources = {old[s] == SCREENS[s][1] for s in SCREENS}
         if len(sources) > 1:
@@ -308,7 +346,7 @@ def switch(mode, automatic=False):
                 if value == targets[s]:
                     del pending[s]
                 else:
-                    pending[s] = f"still reporting {INPUTS[value]}"
+                    pending[s] = f"still reporting {input_name(value)}"
             except (RuntimeError, subprocess.TimeoutExpired) as exc:
                 pending[s] = str(exc)
     for s in SCREENS:
@@ -399,14 +437,20 @@ def watch(preview):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", nargs="?", default="preview",
-                        choices=["preview", "run", "status", "discover", "doctor", "swap", *MODES])
+                        help="preview, run, status, discover, doctor, swap, left, right, mac, dell or a configured host alias")
     args = parser.parse_args()
     if args.mode in ("discover", "doctor"):
         return diagnose(check_setup=args.mode == "doctor")
     if os.geteuid() != 0:
         parser.error("Run with sudo on the Linux receiver host.")
     if args.mode != "preview":
-        SCREENS.update(load_config(CONFIG))
+        screens, hosts = load_config(CONFIG, with_hosts=True)
+        aliases = {alias.lower(): role for role, alias in hosts.items()}
+        args.mode = aliases.get(args.mode.lower(), args.mode.lower())
+        if args.mode not in (*MODES, "status", "swap", "run"):
+            parser.error("Unknown mode or host alias")
+        SCREENS.update(screens)
+        HOSTS.update(hosts)
     if args.mode in ("preview", "run"):
         watch(args.mode == "preview")
         return 0

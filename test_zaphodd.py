@@ -89,13 +89,30 @@ class DiagnosticTests(unittest.TestCase):
     def test_duplicate_serial_and_inactive_input_are_redacted(self):
         status, report, _ = self.run_diagnostic(
             "doctor", detected=DISPLAYS.replace("PANEL-L", "PANEL-R"),
-            inputs=(subprocess.TimeoutExpired("/dev/private-host", 5), "0x12"),
+            inputs=(subprocess.TimeoutExpired("/dev/private-host", 5), "0x7e"),
             receiver=OSError("/dev/private-host: receiver not matched"))
         self.assertEqual(status, 1)
         self.assertEqual(report.count("ambiguous EDID text serial"), 2)
         self.assertIn("input read failed", report)
-        self.assertIn("input 0x12 (not supported", report)
+        self.assertIn("input 0x7e (not supported", report)
         self.assertIn("no unique supported receiver found", report)
+
+    def test_duplicate_bus_blocks_diagnostics(self):
+        result, report, calls = self.run_diagnostic(
+            "doctor", detected=DISPLAYS.replace("i2c-18", "i2c-2"))
+        self.assertEqual(result, 1)
+        self.assertIn("ambiguous I2C bus", report)
+        self.assertEqual(calls, [call("detect")])
+
+    def test_doctor_checks_codes_per_screen(self):
+        self.ini.write_text(PROFILE.read_text().replace("REPLACE_LEFT", "PANEL-L")
+                            .replace("REPLACE_RIGHT", "PANEL-R")
+                            .replace("0x0f", "0x1b"))
+        result, report, _ = self.run_diagnostic("doctor", inputs=("0x1b", "0x11"))
+        self.assertEqual(result, 0)
+        self.assertIn("configured right; 0x1b", report)
+        result, _, _ = self.run_diagnostic("doctor", inputs=("0x0f", "0x11"))
+        self.assertEqual(result, 1)
 
     def test_missing_serial_and_receiver_permissions(self):
         status, report, _ = self.run_diagnostic(
@@ -242,3 +259,38 @@ class KVMTests(unittest.TestCase):
         with patch.object(kvm, "locked_switch") as switch:
             kvm.apply("mac", True)
             switch.assert_not_called()
+
+    def test_host_alias_and_two_hdmi_inputs(self):
+        with patch.dict(kvm.HOSTS), patch.dict(kvm.SCREENS):
+            self.config.write_text("[hosts]\nmac=work\ndell=personal\n" +
+                                   self.config.read_text().replace("0x0f", "HDMI-2"))
+            self.state = {"2": 17, "18": 18}
+            with patch.object(sys, "argv", ["zaphodd", "PERSONAL"]), \
+                 patch.object(kvm, "CONFIG", self.config), \
+                 patch.object(kvm.os, "geteuid", return_value=0), \
+                 patch.object(kvm, "locked_switch", wraps=kvm.switch):
+                self.assertEqual(kvm.main(), 0)
+            self.assertEqual(self.state, {"2": 18, "18": 17})
+
+    def test_code_names_and_custom_value(self):
+        for token, code in [("DP-1", 15), ("DisplayPort-2", 16),
+                            ("HDMI-1", 17), ("0x1b", 27), ("27", 27)]:
+            self.assertEqual(kvm.input_code(token), code)
+
+    def test_invalid_mappings(self):
+        original = self.config.read_text()
+        for value in ("0", "256", "-1", "HDMI-1", "bogus"):
+            self.config.write_text(original.replace("0x0f", value))
+            with self.assertRaises(ValueError):
+                kvm.load_config(self.config)
+        for aliases in ("mac=swap", "mac=dell", "mac=Work\ndell=work"):
+            self.config.write_text("[hosts]\n" + aliases + "\n" + original)
+            with self.assertRaises(ValueError):
+                kvm.load_config(self.config)
+
+    def test_unmapped_input_blocks_both_writes(self):
+        self.state["18"] = 27
+        self.assertEqual(kvm.switch("status"), 0)
+        with self.assertRaisesRegex(RuntimeError, "unmapped"):
+            kvm.switch("dell")
+        self.assertFalse(self.writes)
